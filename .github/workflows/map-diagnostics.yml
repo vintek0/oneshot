@@ -1,0 +1,44 @@
+name: Check reachable roofs and run optional simulation tables
+on:
+  push:
+    branches: ['checks/maps-a1db34a-e0a8dbd']
+    paths: ['.github/workflows/map-diagnostics.yml']
+  workflow_dispatch:
+permissions: {}
+jobs:
+  probe:
+    if: github.repository == 'vintek0/oneshot' && github.ref == 'refs/heads/checks/maps-a1db34a-e0a8dbd'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - map: rainshadow
+            revision: a1db34a01f65471a4cf02c517143cf63780b6269
+          - map: opaline
+            revision: e0a8dbd6c73fe1ca189b684aa2bee9d5cc453dbb
+    env:
+      MAP_NAME: ${{ matrix.map }}
+      REVISION: ${{ matrix.revision }}
+      CARGO_PROFILE_TEST_OPT_LEVEL: '2'
+    steps:
+      - name: Fetch pinned public map revision
+        run: |
+          git init -q
+          git fetch --no-tags --depth=1 https://github.com/vintek0/oneshot.git "$REVISION"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          rustc --version
+          node --version
+      - name: Run the two optional simulation table tests
+        run: cargo test --locked -p sim -- --ignored
+      - name: Report even small high ledges found by the game's climb search
+        run: |
+          case "$MAP_NAME" in
+            rainshadow) id=15 ;;
+            opaline) id=20 ;;
+            *) exit 1 ;;
+          esac
+          sed -i '/^    if sum > TOPS /i\    println!("CLIMB highest_walk={} high_area={} floor_area={} high_patches={}", hi, sum, area(\&floor), high.len());\n    for (cells, jump) in high.iter().take(12) { println!("CLIMB patch={} area={} from={}", c.middle(cells), area(cells), place(*jump)); }' tools/maps/src/main.rs
+          cargo run --locked --release -p faults -- "$id"
