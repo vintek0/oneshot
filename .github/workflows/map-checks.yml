@@ -1,0 +1,48 @@
+name: Check Rainshadow and Opaline
+on:
+  push:
+    branches: ['checks/maps-a1db34a-e0a8dbd']
+    paths: ['.github/workflows/map-checks.yml']
+  workflow_dispatch:
+permissions: {}
+jobs:
+  verify:
+    if: github.repository == 'vintek0/oneshot' && github.ref == 'refs/heads/checks/maps-a1db34a-e0a8dbd'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - map: rainshadow
+            revision: a1db34a01f65471a4cf02c517143cf63780b6269
+          - map: opaline
+            revision: e0a8dbd6c73fe1ca189b684aa2bee9d5cc453dbb
+    env:
+      MAP_NAME: ${{ matrix.map }}
+      REVISION: ${{ matrix.revision }}
+      CARGO_PROFILE_TEST_OPT_LEVEL: '2'
+    steps:
+      - name: Fetch pinned public map revision
+        run: |
+          git init -q
+          git fetch --no-tags --depth=1 https://github.com/vintek0/oneshot.git "$REVISION"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          rustc --version
+          node --version
+      - name: Check generated maps
+        run: node tools/maps/compile.mjs --check
+      - name: Check map tests and typical faults
+        run: sh tools/maps/try.sh "$MAP_NAME"
+      - name: Check formatting and clippy
+        if: success() || failure()
+        run: |
+          sh ci/quick.sh
+          git diff --exit-code -- crates/sim
+      - name: Run the simulation tests
+        if: success() || failure()
+        run: cargo test --locked -p sim
+      - name: Compare native and WebAssembly matches
+        if: success() || failure()
+        run: sh ci/parity.sh
