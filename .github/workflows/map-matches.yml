@@ -1,0 +1,78 @@
+name: Run full bot matches with default mode rules
+on:
+  push:
+    branches: ['checks/maps-a1db34a-e0a8dbd']
+    paths: ['.github/workflows/map-matches.yml']
+  workflow_dispatch:
+permissions: {}
+jobs:
+  matches:
+    if: github.repository == 'vintek0/oneshot' && github.ref == 'refs/heads/checks/maps-a1db34a-e0a8dbd'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - map: rainshadow
+            revision: a1db34a01f65471a4cf02c517143cf63780b6269
+          - map: opaline
+            revision: e0a8dbd6c73fe1ca189b684aa2bee9d5cc453dbb
+    env:
+      MAP_NAME: ${{ matrix.map }}
+      REVISION: ${{ matrix.revision }}
+      CARGO_PROFILE_TEST_OPT_LEVEL: '2'
+    steps:
+      - name: Fetch pinned public map revision
+        run: |
+          git init -q
+          git fetch --no-tags --depth=1 https://github.com/vintek0/oneshot.git "$REVISION"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          rustc --version
+          node --version
+      - name: Run three seeds per mode through the normal end of play
+        run: |
+          cat > crates/sim/examples/map_trials.rs <<'RS'
+          use sim::{World,Rules,Phase,Input,bot::Bot,consts::*,events::{Kind,Cause}};
+          fn main() {
+           let name = std::env::args().nth(1).unwrap();
+           let trials = match name.as_str() {
+             "rainshadow" => vec![(15,"Big-Team",Rules::big_team()),(15,"Siege",Rules::siege())],
+             "opaline" => vec![(20,"Doubles",Rules::doubles()),(20,"FFA",Rules::ffa())],
+             _ => panic!()
+           };
+           for (id,mode,rules) in trials {
+             for seed in [17u64,41,83] {
+               let mut w=World::new(sim::map::by_id(id).unwrap(),rules,seed,(1,2));
+               let n=rules.seats as usize;
+               let skill=if rules.siege {SIEGE_BOT_SKILL} else {0.6};
+               let mut bots: Vec<_>=(0..n).map(|i|Bot::new(seed,i,skill)).collect();
+               for i in 0..n {w.seat(i,(i & 1) as u8);}
+               let mut inputs=[Input::default(); MAX_FIGHTERS];
+               let (mut falls,mut rear,mut roof,mut active,mut objective)=(0u32,0u32,0u32,0u32,0u32);
+               for _ in 0..(35*60*TICK_HZ) {
+                 for i in 0..n {inputs[i]=bots[i].think(&w,i);}
+                 w.step(&inputs,&[0;MAX_FIGHTERS]);
+                 for e in w.events.as_slice() {
+                    if e.kind==Kind::Kill {
+                       if e.c==Cause::Fall as u16 && e.a==e.b {falls+=1;}
+                       if id==20 && (e.b as usize)<n && w.fighters[e.b as usize].body.pos.x.abs()>21.0 {rear+=1;}
+                    }
+                 }
+                 for f in w.fighters.iter().take(n).filter(|f|f.active()) {
+                    active+=1;
+                    if id==20 && f.body.pos.y>=10.0 {roof+=1;}
+                    if f.gun().arm==if id==20 {sim::arms::SWORD} else {sim::arms::ROCKET} {objective+=1;}
+                 }
+                 if w.phase==Phase::Over {break;}
+               }
+               let kills:u32=w.fighters.iter().map(|f|f.kills as u32).sum();
+               println!("BOT-ONLY {name} {mode} seed={seed} seats={n} over={} seconds={} scores={:?} kills={kills} self_falls={falls} deaths_abs_x_gt_21={rear} ticks_y_ge_10={roof} active_ticks={active} power_weapon_ticks={objective} broken_nodes={}", w.phase==Phase::Over,w.tick/TICK_HZ,&w.score[..if rules.teams{2}else{n}],w.nodes.iter().filter(|a|a.broken).count());
+               assert_eq!(w.phase,Phase::Over);
+               assert!(kills>0);
+             }
+           }
+          }
+          RS
+          cargo run --locked --release -p sim --example map_trials -- "$MAP_NAME"
